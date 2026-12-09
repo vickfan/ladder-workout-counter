@@ -132,32 +132,46 @@ body {
   flex: 0 0 auto;
 }
 
-#setupSummary {
-  display: grid;
-  gap: 12px;
-}
-
-#setupSummary.deleteMode {
-  border-color: rgba(248, 113, 113, 0.65);
-}
-
-.summaryDeleteButton {
-  justify-self: end;
-  min-height: 36px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: #dc2626;
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
-}
-
 #multiHome,
 #multiForm,
 #exerciseList {
   min-width: 0;
   max-width: 100%;
+}
+
+#multiHistorySection {
+  margin-top: 0;
+}
+
+#multiHistorySection .historyList {
+  max-height: 320px;
+}
+
+.multiHistorySetup {
+  display: grid;
+  gap: 6px;
+}
+
+.multiHistoryNew {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.finishTotals {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.finishTotals .summaryRow.finishGrand {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  font-weight: 700;
+}
+
+#finishHome {
+  width: 100%;
 }
 
 .repName {
