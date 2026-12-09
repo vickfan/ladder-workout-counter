@@ -35,6 +35,8 @@ const historyStorageKey = 'ladder-workout-counter-history'
 const modeStorageKey = 'ladder-workout-counter-mode'
 const multiSetupStorageKey = 'ladder-workout-counter-multi-setup'
 const multiHistoryStorageKey = 'ladder-workout-counter-multi-history'
+const multiHistoryUpdatedAtStorageKey = 'ladder-workout-counter-multi-history-updated-at'
+const multiHistoryApiUrl = '/api/multi-history'
 const multiHistoryIdbName = 'ladder-workout-counter'
 const multiHistoryIdbStore = 'multi-history'
 const multiHistoryIdbKey = 'records'
@@ -166,6 +168,32 @@ function writeMultiHistoryToLocalStorage(records) {
   mirrorNewestMultiSetup(records)
 }
 
+function readMultiHistoryUpdatedAt() {
+  try {
+    const saved = localStorage.getItem(multiHistoryUpdatedAtStorageKey)
+    if (!saved || Number.isNaN(Date.parse(saved))) return null
+    return saved
+  } catch {
+    return null
+  }
+}
+
+function writeMultiHistoryUpdatedAt(iso) {
+  try {
+    if (!iso) {
+      localStorage.removeItem(multiHistoryUpdatedAtStorageKey)
+      return
+    }
+    localStorage.setItem(multiHistoryUpdatedAtStorageKey, iso)
+  } catch {}
+}
+
+function touchMultiHistoryUpdatedAt() {
+  const now = new Date().toISOString()
+  writeMultiHistoryUpdatedAt(now)
+  return now
+}
+
 function openMultiHistoryDb() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) {
@@ -265,6 +293,7 @@ function upsertMultiHistory(exercises, restSec) {
   const candidate = { exercises, restSec }
   const matchIndex = records.findIndex((record) => multiSetupsEqual(record, candidate))
 
+  let saved
   if (matchIndex >= 0) {
     const matched = { ...records[matchIndex], savedAt: now }
     const next = [
@@ -272,25 +301,31 @@ function upsertMultiHistory(exercises, restSec) {
       ...records.slice(0, matchIndex),
       ...records.slice(matchIndex + 1),
     ]
-    return saveMultiHistoryRecords(next)
+    saved = saveMultiHistoryRecords(next)
+  } else {
+    const next = [
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        exercises,
+        restSec,
+        savedAt: now,
+      },
+      ...records,
+    ]
+    saved = saveMultiHistoryRecords(next)
   }
 
-  const next = [
-    {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      exercises,
-      restSec,
-      savedAt: now,
-    },
-    ...records,
-  ]
-  return saveMultiHistoryRecords(next)
+  const updatedAt = touchMultiHistoryUpdatedAt()
+  pushMultiHistoryToRemote(saved, updatedAt)
+  return saved
 }
 
 function deleteMultiHistoryRecord(id) {
   const records = readMultiHistory().filter((record) => record.id !== id)
   multiDeleteModeId = null
   saveMultiHistoryRecords(records)
+  const updatedAt = touchMultiHistoryUpdatedAt()
+  pushMultiHistoryToRemote(records, updatedAt)
   if (records.length === 0) {
     resetMultiForm()
     showMultiPanel('form')
@@ -299,6 +334,73 @@ function deleteMultiHistoryRecord(id) {
   renderMultiHistory(records)
   showMultiPanel('summary')
   return records
+}
+
+async function pushMultiHistoryToRemote(records, updatedAt) {
+  try {
+    const iso = updatedAt || readMultiHistoryUpdatedAt() || new Date().toISOString()
+    await fetch(multiHistoryApiUrl, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ records, updatedAt: iso }),
+    })
+  } catch {}
+}
+
+async function syncMultiHistoryWithRemote() {
+  try {
+    const response = await fetch(multiHistoryApiUrl, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (!response.ok) return
+
+    const contentType = response.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) return
+
+    let data
+    try {
+      data = await response.json()
+    } catch {
+      return
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.records)) return
+
+    const remoteRecords = normalizeMultiHistoryRecords(data.records)
+    const remoteUpdatedAt = typeof data.updatedAt === 'string' && !Number.isNaN(Date.parse(data.updatedAt))
+      ? data.updatedAt
+      : null
+    const localRecords = readMultiHistory()
+    const localUpdatedAt = readMultiHistoryUpdatedAt()
+    const remoteTime = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : NaN
+    const localTime = localUpdatedAt ? Date.parse(localUpdatedAt) : NaN
+    const remoteNewer = Number.isFinite(remoteTime)
+      && (!Number.isFinite(localTime) || remoteTime > localTime)
+    const localNewer = Number.isFinite(localTime)
+      && (!Number.isFinite(remoteTime) || localTime > remoteTime)
+    const remoteEmpty = remoteRecords.length === 0
+
+    if (remoteNewer) {
+      saveMultiHistoryRecords(remoteRecords)
+      writeMultiHistoryUpdatedAt(remoteUpdatedAt)
+      if (!workout && isHomeVisible() && homeMode === 'multi') {
+        if (multiPanel === 'form' && !multiFormHasInput()) multiPanel = 'summary'
+        renderMultiHome()
+      }
+      return
+    }
+
+    if (localNewer || (remoteEmpty && localRecords.length > 0)) {
+      let updatedAt = localUpdatedAt
+      if (!updatedAt) {
+        updatedAt = new Date().toISOString()
+        writeMultiHistoryUpdatedAt(updatedAt)
+      }
+      await pushMultiHistoryToRemote(localRecords, updatedAt)
+    }
+  } catch {}
 }
 
 function requestPersistentStorage() {
@@ -1484,6 +1586,11 @@ window.addEventListener('popstate', () => {
   setHomeMode(mode)
 })
 
+async function bootMultiHistory() {
+  await restoreMultiHistoryFromIdbIfNeeded()
+  await syncMultiHistoryWithRemote()
+}
+
 function boot() {
   requestPersistentStorage()
   migrateMultiHistoryIfNeeded()
@@ -1492,7 +1599,7 @@ function boot() {
   mountModeToggle()
   mountMultiHome()
   resetToHome()
-  restoreMultiHistoryFromIdbIfNeeded()
+  bootMultiHistory()
 }
 
 boot()
