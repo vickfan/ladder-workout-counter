@@ -24,6 +24,9 @@ function resolveDevice(request) {
   return { deviceId: crypto.randomUUID(), setCookie: true }
 }
 
+// Workers KV namespace binding (Pages project Settings > Bindings > KV namespace).
+const KV_BINDING = 'MULTI_HISTORY_KV'
+
 function objectKey(deviceId) {
   return `multi-history/${deviceId}.json`
 }
@@ -89,18 +92,19 @@ function storageUnconfigured() {
 }
 
 export async function onRequestGet(context) {
-  const bucket = context.env.MULTI_HISTORY
-  if (!bucket) return storageUnconfigured()
+  const kv = context.env[KV_BINDING]
+  if (!kv) return storageUnconfigured()
 
   const { deviceId, setCookie } = resolveDevice(context.request)
-  const object = await bucket.get(objectKey(deviceId))
-  if (!object) {
+  // KV get returns the stored string, or null when the key does not exist.
+  const stored = await kv.get(objectKey(deviceId))
+  if (stored === null || stored === undefined) {
     return jsonResponse({ records: [], updatedAt: null }, 200, { deviceId, setCookie })
   }
 
   let payload = { records: [], updatedAt: null }
   try {
-    const data = await object.json()
+    const data = JSON.parse(stored)
     if (data && typeof data === 'object' && !Array.isArray(data)) {
       payload = {
         records: Array.isArray(data.records) ? data.records : [],
@@ -115,8 +119,8 @@ export async function onRequestGet(context) {
 }
 
 export async function onRequestPut(context) {
-  const bucket = context.env.MULTI_HISTORY
-  if (!bucket) return storageUnconfigured()
+  const kv = context.env[KV_BINDING]
+  if (!kv) return storageUnconfigured()
 
   const { deviceId, setCookie } = resolveDevice(context.request)
 
@@ -132,9 +136,7 @@ export async function onRequestPut(context) {
     return jsonResponse({ error: 'invalid-body' }, 400, { deviceId, setCookie })
   }
 
-  await bucket.put(objectKey(deviceId), JSON.stringify(validated), {
-    httpMetadata: { contentType: 'application/json' },
-  })
+  await kv.put(objectKey(deviceId), JSON.stringify(validated))
 
   return jsonResponse(validated, 200, { deviceId, setCookie })
 }

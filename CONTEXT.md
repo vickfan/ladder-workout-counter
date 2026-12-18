@@ -14,7 +14,7 @@
 
 **Multi storage mirror** — Multi history is also written to IndexedDB. On boot, if localStorage’s multi list is missing/empty but IndexedDB has records, they are restored into localStorage (before any legacy seed) and the multi home is re-rendered when still on home with no workout running. After that restore, the client syncs with remote storage when available. Boot also calls `navigator.storage.persist()` when available. All storage access is try/catch-guarded.
 
-**Remote storage (Cloudflare R2)** — Multi history is synced to `/api/multi-history` (Pages Function → R2 binding `MULTI_HISTORY`). The Function identifies the browser with an HttpOnly cookie `lwc_device_id` (random UUID) and stores one object per browser at `multi-history/<deviceId>.json`. Payload shape is `{ records, updatedAt }`. Sync rule: keep localStorage + IndexedDB as the cache; on boot GET remote and if remote `updatedAt` is newer replace local (and re-render multi home when safe); if local is newer, or remote is empty while local has records, PUT local; after every local upsert/delete, background PUT. Fetch failures, non-JSON, 404, and 503 (`storage-unconfigured`) leave local unchanged. Single-mode history stays localStorage-only.
+**Remote storage (Cloudflare Workers KV)** — Multi history is synced to `/api/multi-history` (Pages Function → KV namespace binding `MULTI_HISTORY_KV`). The Function identifies the browser with an HttpOnly cookie `lwc_device_id` (random UUID) and stores one value per browser at KV key `multi-history/<deviceId>.json`. Payload shape is `{ records, updatedAt }`. Sync rule: keep localStorage + IndexedDB as the cache; on boot GET remote and if remote `updatedAt` is newer replace local (and re-render multi home when safe); if local is newer, or remote is empty while local has records, PUT local; after every local upsert/delete, background PUT. Fetch failures, non-JSON, 404, and 503 (`storage-unconfigured`) leave local unchanged. Single-mode history stays localStorage-only.
 
 **Single history** — Up to 10 single-mode records. Shown only on the single-mode home.
 
@@ -34,12 +34,15 @@
 
 **Finish screen** — Shown when the session completes (last rung tapped) in single and multi mode. Lists total reps per exercise from rungs actually completed in the session, plus a grand total, and a button back to home. Single mode uses one row labeled “Workout”. Multi keeps duplicate names as separate rows in form order. Completing a rung is recorded when the user taps the rep screen to leave it; returning via Rest → Previous and tapping again does not double-count that rung.
 
-## Cloudflare R2 setup
+## Cloudflare Workers KV setup
+
+R2 is **not** required. Workers KV is available on the Workers Free plan without a payment method.
 
 Do **not** commit a `wrangler.toml` / `wrangler.jsonc`. Cloudflare warns that a committed config with `pages_build_output_dir` can override dashboard settings on deploy.
 
-1. Enable **R2** on the Cloudflare account.
-2. Create an R2 bucket in the dashboard (any name).
-3. In the Pages project settings, bind that bucket as **`MULTI_HISTORY`** for both **Production** and **Preview**.
+1. Create a **KV namespace** in the dashboard (Storage & databases → Workers KV), e.g. `ladder-multi-history`, or with `npx wrangler kv namespace create ladder-multi-history`.
+2. In the Pages project (**Workers & Pages → ladder-workout-counter → Settings → Bindings**, or Settings → Functions → KV namespace bindings), add a **KV namespace** binding with variable name **`MULTI_HISTORY_KV`** pointing at that namespace, for both **Production** and **Preview**.
+3. Redeploy after adding the binding; bindings only apply to deployments made after they are configured.
 4. Deploy still uses the existing GitHub Actions workflow: from the repo root it copies static assets into `dist/` and runs `wrangler pages deploy dist`. The root `functions/` folder is picked up automatically alongside that deploy (no need to copy Functions into `dist`).
-5. Local Functions + R2: `npx wrangler pages dev . --r2 MULTI_HISTORY` (creates/uses a local R2 simulator bound as `MULTI_HISTORY`).
+5. Without the binding, `/api/multi-history` returns 503 `storage-unconfigured` and the app keeps using localStorage + IndexedDB only.
+6. Local Functions + KV: `npx wrangler pages dev . --kv MULTI_HISTORY_KV` (creates/uses a local KV simulator bound as `MULTI_HISTORY_KV`).
